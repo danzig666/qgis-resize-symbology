@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.zip
+*.db*
+*.sqlite*
+*.gpkg*
+*.qgz
+*.qgs
+.env
+.venv/
