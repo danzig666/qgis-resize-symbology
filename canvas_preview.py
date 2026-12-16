@@ -1,4 +1,4 @@
-"""Temporary, canvas-only layers for the modal resize preview."""
+"""Temporary, canvas-only layers for the modeless resize preview."""
 
 from .scaling import resized
 from .labels import resized_labels
@@ -9,9 +9,19 @@ class CanvasPreview:
         self.canvas = canvas
         self.targets = {layer.id(): layer for layer in layers}
         self.copies = {}
+        self.switching = False
         self.originals = {}
         self.current = None
         self.notice = ""
+
+    def _set_layers(self, layers):
+        # layersChanged also fires for our own swaps. Only external layer
+        # changes should trigger another preview.
+        self.switching = True
+        try:
+            self.canvas.setLayers(layers)
+        finally:
+            self.switching = False
 
     def restore(self):
         if not self.originals:
@@ -20,7 +30,7 @@ class CanvasPreview:
         # to canvas membership/order made while the dialog was open.
         original = [self.originals.get(layer.id(), layer) for layer in self.canvas.layers()]
         self.canvas.stopRendering()
-        self.canvas.setLayers(original)
+        self._set_layers(original)
         self.canvas.clearCache()
         self.canvas.refresh()
         self.originals.clear()
@@ -93,7 +103,7 @@ class CanvasPreview:
                     copy.setLabeling(labels)
                 copy.triggerRepaint()
             self.originals = {entry[0].id(): self.targets[key] for key, entry in staged.items()}
-            self.canvas.setLayers([staged[s.id()][0] if s.id() in staged else s for s in visible])
+            self._set_layers([staged[s.id()][0] if s.id() in staged else s for s in visible])
             self.canvas.clearCache()
             self.canvas.refresh()
             self.current = (factor, include_labels)

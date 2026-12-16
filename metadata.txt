@@ -1,8 +1,8 @@
 [general]
 name=ResizeSymbology
 description=Resize vector symbols, labels and placement distances together with a live map canvas preview.
-about=Scales nested symbols, effects, label styles, offsets and callouts while preserving pinned coordinates.
-version=2.2.0
+about=Pan and zoom while previewing changes to nested symbols, effects, label styles, offsets and callouts. Pinned coordinates stay fixed.
+version=2.3.0
 qgisMinimumVersion=3.14
 qgisMaximumVersion=4.99
 supportsQt6=True

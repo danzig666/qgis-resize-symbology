@@ -32,6 +32,8 @@ from qgis.core import (
     QgsVectorLayer,
 )
 
+from qgis.gui import QgsMapTool, QgsMapToolPan
+
 from .scaling import resized
 from .labels import resized_labels
 from .canvas_preview import CanvasPreview
@@ -363,6 +365,8 @@ class ResizeSymbology:
 
     def initGui(self):
         self.dialog = None
+        self.pan = None
+        self.previous_tool = None
         self.action = QAction(QIcon(ICON), TITLE, self.iface.mainWindow())
         self.action.triggered.connect(self.run)
         self.iface.addPluginToMenu(TITLE, self.action)
@@ -377,7 +381,9 @@ class ResizeSymbology:
 
     def run(self):
         if self.dialog is not None:
+            self.dialog.showNormal()
             self.dialog.raise_()
+            self.dialog.activateWindow()
             return
         parent = self.iface.mainWindow()
         project = QgsProject.instance()
@@ -390,19 +396,69 @@ class ResizeSymbology:
         canvas = self.iface.mapCanvas()
         dialog = ResizeDialog(parent, layers, scope, canvas)
         self.dialog = dialog
-        execute = getattr(dialog, "exec", None) or dialog.exec_
-        try:
-            accepted = execute()
-            percent = dialog.percent.value()
-        finally:
-            self.dialog = None
-            dialog.cleanup()
-            dialog.deleteLater()
+        # Keep a strong reference until finished. exec() blocks the canvas.
+        dialog.finished.connect(self.finished)
+        project.layerWillBeRemoved.connect(self.layer_removing)
+        canvas.layersChanged.connect(self.layers_changed)
+        canvas.scaleChanged.connect(self.scale_changed)
+        canvas.keyPressed.connect(self.canvas_key)
+        self.previous_tool = canvas.mapTool()
+        # Leave an active edit tool alone so unfinished digitizing is safe.
+        edit_flag = getattr(QgsMapTool, "Flag", QgsMapTool).EditTool
+        if not self.previous_tool or not (self.previous_tool.flags() & edit_flag):
+            self.pan = QgsMapToolPan(canvas)
+            canvas.setMapTool(self.pan)
+        dialog.show()
+
+    def layer_removing(self, layer_id):
+        if self.dialog and layer_id in self.dialog.map_preview.targets:
+            self.dialog.reject()
+
+    def layers_changed(self):
+        dialog = self.dialog
+        if dialog and not dialog.map_preview.switching:
+            dialog.map_preview.current = None
+            dialog.schedule()
+
+    def scale_changed(self, scale):
+        # QGIS redraws the map while navigating. Refresh the sample cards
+        # for map-unit sizes and scale-dependent expressions after zooming.
+        if self.dialog and not self.dialog.map_preview.switching:
+            self.dialog.timer.start(160)
+
+    def canvas_key(self, event):
+        if self.dialog and self.pan and self.dialog.canvas.mapTool() == self.pan:
+            if event.key() == getattr(Qt, "Key", Qt).Key_Escape:
+                self.dialog.reject()
+
+    def finished(self, accepted):
+        dialog = self.dialog
+        self.dialog = None
+        project = QgsProject.instance()
+        canvas = dialog.canvas
+        project.layerWillBeRemoved.disconnect(self.layer_removing)
+        canvas.layersChanged.disconnect(self.layers_changed)
+        canvas.scaleChanged.disconnect(self.scale_changed)
+        canvas.keyPressed.disconnect(self.canvas_key)
+        dialog.deleteLater()
+        if self.pan is not None:
+            if canvas.mapTool() == self.pan:
+                try:
+                    if self.previous_tool is not None:
+                        canvas.setMapTool(self.previous_tool)
+                    else:
+                        canvas.unsetMapTool(self.pan)
+                except RuntimeError:
+                    # The previous tool's plugin may have been unloaded.
+                    canvas.unsetMapTool(self.pan)
+            self.pan.deleteLater()
+        self.pan = self.previous_tool = None
         if accepted:
             project.setDirty(True)
-            for layer in layers:
+            for layer in dialog.layers:
                 self.iface.layerTreeView().refreshLayerSymbology(layer.id())
             canvas.refresh()
             self.iface.messageBar().pushSuccess(
-                TITLE, "Resized {} layer(s) to {:g}%.".format(len(layers), percent)
+                TITLE,
+                "Resized {} layer(s) to {:g}%.".format(len(dialog.layers), dialog.percent.value()),
             )
