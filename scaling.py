@@ -63,6 +63,19 @@ ATTRIBUTES = {
     "symbol": ("extent_buffer",),
     "buffer": ("size",),
     "renderer-v2": ("radius", "circleWidth", "circleRadiusAddition", "tolerance"),
+}
+TEXT_LENGTHS = {
+    "placement": (
+        "dist",
+        "xOffset",
+        "yOffset",
+        "repeatDistance",
+        "maximumDistance",
+        "overrunDistance",
+        "labelMarginDistance",
+        "minDistanceToDuplicates",
+    ),
+    "rendering": ("fontMinPixelSize", "fontMaxPixelSize"),
     "text-style": (
         "fontSize",
         "fontLetterSpacing",
@@ -257,6 +270,48 @@ def scale_options(parent, factor):
         dynamic_property(e, key, factor**2 if key == "densityArea" else factor, area, pair)
 
 
+def scale_text_attributes(node, factor):
+    """Return the names of relative lengths so their overrides stay relative too."""
+    tag = node.tagName()
+    relative = set()
+    if tag not in TEXT_LENGTHS:
+        return relative
+    units = {
+        "xOffset": "offset",
+        "yOffset": "offset",
+        "shapeSizeX": "shapeSize",
+        "shapeSizeY": "shapeSize",
+        "shapeRadiiX": "shapeRadii",
+        "shapeRadiiY": "shapeRadii",
+        "shapeOffsetX": "shapeOffset",
+        "shapeOffsetY": "shapeOffset",
+        "shadowOffsetDist": "shadowOffset",
+        "maskSize2": "maskSize",
+    }
+    for key in TEXT_LENGTHS[tag]:
+        base = units.get(key, key)
+        # Older QGIS stores only a line height multiplier, without a unit.
+        default = "Percentage" if key in ("multilineHeight", "tabStopDistance") else ""
+        unit = node.attribute(base + "Unit", node.attribute(base + "Units", default))
+        if unit in ("Percentage", "%"):
+            relative.add(key)
+            continue
+        if node.hasAttribute(key):
+            value = multiply(node.attribute(key), factor)
+            if tag == "rendering":
+                value = str(max(1, round(float(value)))) if float(value) > 0 else "0"
+            node.setAttribute(key, value)
+    if tag == "text-style" and "tabStopDistance" not in relative:
+        for tab in elements(node.firstChildElement("tabPositions"), "tab"):
+            tab.setAttribute("position", multiply(tab.attribute("position"), factor))
+    attrs = node.attributes()
+    for i in range(attrs.count()):
+        name = attrs.item(i).nodeName()
+        if name.endswith("MapUnitScale") and node.attribute(name).startswith("3x:"):
+            node.setAttribute(name, scale_limits(node.attribute(name), factor))
+    return relative
+
+
 def scale_tree(root, factor, text=False):
     tag = root.tagName()
     if tag in ("layer", "effect", "symbol", "renderer-v2"):
@@ -267,7 +322,9 @@ def scale_tree(root, factor, text=False):
         encoded = root.attribute(attr)
         if encoded.startswith("3x:"):
             root.setAttribute(attr, scale_limits(encoded, factor))
-    for k in ATTRIBUTES.get(tag, ()) if text or tag in ("symbol", "buffer", "renderer-v2") else ():
+    if text:
+        scale_text_attributes(root, factor)
+    for k in ATTRIBUTES.get(tag, ()):
         if root.hasAttribute(k) and root.attribute(k + "Unit") != "Percentage":
             root.setAttribute(k, multiply(root.attribute(k), factor))
     for child in elements(root):

@@ -5,6 +5,7 @@ import os
 from qgis.PyQt.QtCore import QSize, Qt, QTimer
 from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
@@ -23,13 +24,16 @@ except ImportError:
 from qgis.core import (
     QgsExpressionContextUtils,
     QgsLayerTreeGroup,
+    QgsPalLayerSettings,
     QgsProject,
     QgsRenderContext,
     QgsSymbolLayerUtils,
+    QgsUnitTypes,
     QgsVectorLayer,
 )
 
 from .scaling import resized
+from .labels import resized_labels
 
 TITLE = "Resize Symbology"
 ICON = os.path.join(os.path.dirname(__file__), "icon.svg")
@@ -58,26 +62,43 @@ def targets(tree, project):
     return scope, list(layers.values())
 
 
-def apply_scale(layers, factor):
+def has_labels(layer):
+    return layer.labelsEnabled() and layer.labeling() is not None
+
+
+def apply_scale(layers, factor, include_labels=True):
     # Stage every change first. A failed conversion must never leave half a
     # selection resized. Retain the originals until all replacements succeed.
     changes = []
     for layer in layers:
         try:
             renderer = layer.renderer()
-            changes.append((layer, renderer.clone(), resized(renderer, factor)))
+            labels = layer.labeling() if include_labels and has_labels(layer) else None
+            changes.append(
+                (
+                    layer,
+                    renderer.clone(),
+                    resized(renderer, factor),
+                    labels.clone() if labels else None,
+                    resized_labels(labels, factor) if labels else None,
+                )
+            )
         except Exception as exc:
             raise ValueError("{} — {}".format(layer.name(), exc)) from exc
 
     applied = []
     try:
-        for layer, old, new in changes:
-            applied.append((layer, old))
+        for layer, old, new, old_labels, new_labels in changes:
+            applied.append((layer, old, old_labels))
             layer.setRenderer(new)
+            if new_labels is not None:
+                layer.setLabeling(new_labels)
             layer.triggerRepaint()
     except Exception:
-        for layer, old in reversed(applied):
+        for layer, old, old_labels in reversed(applied):
             layer.setRenderer(old)
+            if old_labels is not None:
+                layer.setLabeling(old_labels)
             layer.triggerRepaint()
         raise
 
@@ -116,7 +137,15 @@ class ResizeDialog(QDialog):
             button.clicked.connect(lambda checked=False, v=value: self.percent.setValue(v))
             row.addWidget(button)
 
-        layout.addWidget(QLabel("Preview layer and symbol"))
+        labeled = sum(has_labels(l) for l in layers)
+        self.include_labels = QCheckBox("Scale labels and placement too")
+        self.include_labels.setChecked(bool(labeled))
+        self.include_labels.setVisible(bool(labeled))
+        self.include_labels.setToolTip(
+            "Applies to layers with labeling enabled. Pinned coordinates stay fixed."
+        )
+        layout.addWidget(self.include_labels)
+        layout.addWidget(QLabel("Preview layer and style"))
         self.layer_box = QComboBox()
         self.layer_box.addItems([l.name() for l in layers])
         layout.addWidget(self.layer_box)
@@ -145,6 +174,7 @@ class ResizeDialog(QDialog):
         self.note.setTextFormat(getattr(Qt, "TextFormat", Qt).PlainText)
         self.note.setWordWrap(True)
         self.note.setMaximumWidth(470)
+        self.note.setMinimumHeight(self.note.fontMetrics().lineSpacing() * (5 if labeled else 3))
         layout.addWidget(self.note)
         row = QHBoxLayout()
         layout.addLayout(row)
@@ -164,6 +194,7 @@ class ResizeDialog(QDialog):
         self.layer_box.currentIndexChanged.connect(self.choose_layer)
         self.symbol_box.currentIndexChanged.connect(self.preview)
         self.percent.valueChanged.connect(self.schedule)
+        self.include_labels.toggled.connect(self.preview)
         self.choose_layer()
         self.percent.selectAll()
         self.percent.setFocus()
@@ -178,7 +209,12 @@ class ResizeDialog(QDialog):
         renderer = self.layers[self.layer_box.currentIndex()].renderer()
         self.symbols = self.legend(renderer)
         self.symbol_box.addItems([name for name, sym in self.symbols])
-        self.symbol_box.setVisible(len(self.symbols) > 1)
+        layer = self.layers[self.layer_box.currentIndex()]
+        self.providers = layer.labeling().subProviders() if has_labels(layer) else []
+        for i, provider in enumerate(self.providers):
+            settings = layer.labeling().settings(provider)
+            self.symbol_box.addItem("Label {} · {}".format(i + 1, settings.fieldName[:55]))
+        self.symbol_box.setVisible(self.symbol_box.count() > 1 or bool(self.providers))
         self.symbol_box.blockSignals(False)
         self.preview()
 
@@ -199,6 +235,42 @@ class ResizeDialog(QDialog):
             scaled = resized(layer.renderer(), factor)
             after = self.legend(scaled)
             index = self.symbol_box.currentIndex()
+            if index >= len(self.symbols):
+                provider = self.providers[index - len(self.symbols)]
+                original = layer.labeling()
+                changed = (
+                    resized_labels(original, factor)
+                    if self.include_labels.isChecked()
+                    else original
+                )
+                for card, labeling in zip(self.cards, (original, changed)):
+                    style = labeling.settings(provider)
+                    card.setPixmap(
+                        QgsPalLayerSettings.labelSettingsPreviewPixmap(
+                            style, QSize(228, 146), "Map", 12
+                        )
+                    )
+                before = original.settings(provider)
+                after = changed.settings(provider)
+
+                def length(key, unit):
+                    start, end = getattr(before, key), getattr(after, key)
+                    return f"{start:g} → {end:g} {QgsUnitTypes.encodeUnit(unit)}"
+
+                details = []
+                if before.xOffset or before.yOffset:
+                    details.append("X " + length("xOffset", before.offsetUnits))
+                    details.append("Y " + length("yOffset", before.offsetUnits))
+                if before.dist:
+                    details.append("Distance " + length("dist", before.distUnits))
+                if before.repeatDistance:
+                    details.append("Repeat " + length("repeatDistance", before.repeatDistanceUnit))
+                self.note.setText(
+                    ("Base settings  ·  " + "  ·  ".join(details) + "\n" if details else "")
+                    + "Text sample only. QGIS resolves placement and collisions on the map. Pinned coordinates stay fixed."
+                )
+                self.apply_button.setEnabled(factor != 1)
+                return
             for card, symbols in zip(self.cards, (self.symbols, after)):
                 if index < 0 or index >= len(symbols):
                     card.setText("No legend symbol")
@@ -214,7 +286,12 @@ class ResizeDialog(QDialog):
                 )
                 card.setPixmap(pixmap)
             self.note.setText(
-                "Applies to all symbols in the listed layers. Legend samples may differ from feature-dependent styles. Labels stay unchanged."
+                "Applies to all symbols in the listed layers. "
+                + (
+                    "Label distances and offsets scale. Pinned coordinates stay fixed."
+                    if self.include_labels.isChecked()
+                    else "Labels stay unchanged. Feature-dependent styles may differ on the map."
+                )
             )
             self.apply_button.setEnabled(factor != 1)
         except Exception as exc:
@@ -223,7 +300,7 @@ class ResizeDialog(QDialog):
 
     def commit(self):
         try:
-            apply_scale(self.layers, self.percent.value() / 100)
+            apply_scale(self.layers, self.percent.value() / 100, self.include_labels.isChecked())
         except Exception as exc:
             QMessageBox.warning(self, TITLE, str(exc))
             return

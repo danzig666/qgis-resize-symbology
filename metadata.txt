@@ -1,8 +1,8 @@
 [general]
 name=ResizeSymbology
-description=Proportionally resize vector symbols across layers and groups with a live legend preview.
-about=Scales nested symbols, strokes, patterns, effects and data-defined dimensions while preserving other layer settings.
-version=2.0.0
+description=Resize vector symbols, labels and placement distances together with live previews.
+about=Scales nested symbols, effects, label styles, offsets and callouts while preserving pinned coordinates.
+version=2.1.0
 qgisMinimumVersion=3.14
 qgisMaximumVersion=4.99
 supportsQt6=True
