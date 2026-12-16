@@ -2,21 +2,23 @@
 <h1 align="center">Resize Symbology for QGIS</h1>
 <p align="center">Resize vector symbols, labels and placement distances together with one percentage.</p>
 <p align="center">
-  <a href="https://github.com/danzig666/qgis-resize-symbology/releases/download/v2.1.0/ResizeSymbology-2.1.0.zip"><strong>Download the plugin ZIP</strong></a> ·
+  <a href="https://github.com/danzig666/qgis-resize-symbology/releases/download/v2.2.0/ResizeSymbology-2.2.0.zip"><strong>Download the plugin ZIP</strong></a> ·
   <a href="#installation">Installation</a> ·
   <a href="https://github.com/danzig666/qgis-resize-symbology/releases">Releases</a> ·
   <a href="https://github.com/danzig666/qgis-resize-symbology/issues">Report an issue</a>
 </p>
 
-<p align="center"><img src="preview.png" width="539" alt="The live QGIS preview shows a trail of paw prints at its original size and at 200 percent."></p>
+| Original map | Live preview at 175% |
+| --- | --- |
+| ![Original trail stops, labels and dashed paths](docs/screenshots/map-100.png) | ![Larger markers, labels and dashed paths on the same QGIS map](docs/screenshots/map-175.png) |
 
-At **200%**, the paw prints double in size. The distance between them, the gap on either side of the path and the dashes down the middle double too. You can make the same adjustment across a single layer, a group or the entire project.
+Preview the selected layers together on your **QGIS map canvas**. Here the trail stops, labels and dashed paths grow together while the streets, parks and river stay the same.
 
 ## Installation
 
 Requires **QGIS 3.14 or later in the 3.x series, or QGIS 4.x**.
 
-1. Download [ResizeSymbology-2.1.0.zip](https://github.com/danzig666/qgis-resize-symbology/releases/download/v2.1.0/ResizeSymbology-2.1.0.zip). Leave it zipped. The source archives GitHub generates have a different folder layout.
+1. Download [ResizeSymbology-2.2.0.zip](https://github.com/danzig666/qgis-resize-symbology/releases/download/v2.2.0/ResizeSymbology-2.2.0.zip). Leave it zipped. The source archives GitHub generates have a different folder layout.
 2. In QGIS, open **Plugins → Manage and Install Plugins → Install from ZIP**.
 3. Choose the file, click **Install Plugin** and enable **ResizeSymbology** if needed.
 
@@ -25,11 +27,29 @@ Requires **QGIS 3.14 or later in the 3.x series, or QGIS 4.x**.
 1. Select vector layers or groups in the Layers panel. A layer selected both directly and through a group is counted once.
 2. Open **Resize Symbology** from the toolbar or Plugins menu. Check the layer count at the top.
 3. Try **50%** to halve lengths or **150%** to enlarge them by half. You can also type a percentage.
-4. Use the dropdowns to inspect a layer and symbol. The preview updates as you change the scale.
+4. Leave **Preview on map** checked to see the result on the canvas. Toggle it off and on to compare with the original. The dropdowns control only the sample cards.
 5. Click **Resize** to apply the percentage to every listed layer, or **Cancel** to leave the map unchanged.
 
 > [!IMPORTANT]
 > With no selection, the scope is the **entire project**. The preview dropdowns only change the sample. Save a project copy before large edits. Each run scales the current style and there is no dedicated undo command.
+
+## Live map preview
+
+<p align="center"><img src="docs/screenshots/live.png" width="539" alt="The resize dialog with map preview and label scaling enabled for two layers."></p>
+
+The dialog opens to the side and can be moved. After a short pause in typing, QGIS redraws the map using temporary layer copies. Every percentage starts from the original styles. Going from 200% to 150% applies a single 1.5× scale.
+
+**Cancel, Escape or closing the window** removes the preview and restores the original canvas layers. Returning to 100% also brings back the original map. Only **Resize** changes the project styles. The dialog is modal, so zoom to your area of interest before opening it.
+
+The preview follows current visibility. It skips pending feature edits, explicit canvas style overrides and children of special render groups. Ordinary layer tree groups work as usual. A canvas tied to a map theme or with rendering paused cannot show the live preview. The dialog reports these cases. **Resize** still includes the full target list. Expressions that depend on the exact layer ID can differ on temporary copies.
+
+<details>
+<summary>Inspect individual symbol layers</summary>
+
+![Marker lines and dashes at 200 percent](preview.png)
+
+The paw prints, spacing, offsets and dashes all double together.
+</details>
 
 ## Label placement
 
@@ -85,6 +105,9 @@ Run from the repository root with the Python environment supplied by QGIS. Suppl
 python tests/test_qgis.py "path/to/symbology-style.db" --render
 python tests/dialog.py
 python tests/labels_test.py
+python tests/canvas_test.py
 ```
+
+Canvas tests compare QGIS map images before preview, after cancellation and after applying the scale. They also check pending edits, original styles, layer order, extent and the project’s unsaved-change flag.
 
 For headless runs, set `QT_QPA_PLATFORM=offscreen`. When [reporting an issue](https://github.com/danzig666/qgis-resize-symbology/issues), include your QGIS version, the scale percentage and a small example style you can share publicly.

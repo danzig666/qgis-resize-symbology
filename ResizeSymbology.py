@@ -34,6 +34,7 @@ from qgis.core import (
 
 from .scaling import resized
 from .labels import resized_labels
+from .canvas_preview import CanvasPreview
 
 TITLE = "Resize Symbology"
 ICON = os.path.join(os.path.dirname(__file__), "icon.svg")
@@ -108,6 +109,7 @@ class ResizeDialog(QDialog):
         super().__init__(parent)
         self.layers = layers
         self.canvas = canvas
+        self.map_preview = CanvasPreview(canvas, layers)
         self.setWindowTitle(TITLE)
         self.setWindowIcon(QIcon(ICON))
         layout = QVBoxLayout(self)
@@ -145,6 +147,18 @@ class ResizeDialog(QDialog):
             "Applies to layers with labeling enabled. Pinned coordinates stay fixed."
         )
         layout.addWidget(self.include_labels)
+        self.live = QCheckBox("Preview on map")
+        self.live.setChecked(True)
+        self.live.setToolTip(
+            "Show visible layers together. Uncheck to compare with the original map."
+        )
+        layout.addWidget(self.live)
+        self.map_notice = QLabel()
+        self.map_notice.setWordWrap(True)
+        self.map_notice.setMaximumWidth(470)
+        self.map_notice.setTextFormat(getattr(Qt, "TextFormat", Qt).PlainText)
+        self.map_notice.hide()
+        layout.addWidget(self.map_notice)
         layout.addWidget(QLabel("Preview layer and style"))
         self.layer_box = QComboBox()
         self.layer_box.addItems([l.name() for l in layers])
@@ -195,9 +209,21 @@ class ResizeDialog(QDialog):
         self.symbol_box.currentIndexChanged.connect(self.preview)
         self.percent.valueChanged.connect(self.schedule)
         self.include_labels.toggled.connect(self.preview)
+        self.live.toggled.connect(self.preview)
         self.choose_layer()
         self.percent.selectAll()
         self.percent.setFocus()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # Leave the center of the map visible. Keep the dialog movable.
+        parent = self.parentWidget()
+        if parent and self.canvas.isVisible() and not event.spontaneous():
+            frame = parent.frameGeometry()
+            self.move(
+                max(frame.left(), frame.right() - self.frameGeometry().width() - 16),
+                max(frame.top(), frame.center().y() - self.frameGeometry().height() // 2),
+            )
 
     def schedule(self):
         self.apply_button.setEnabled(False)
@@ -232,6 +258,7 @@ class ResizeDialog(QDialog):
         layer = self.layers[self.layer_box.currentIndex()]
         factor = self.percent.value() / 100
         try:
+            self.update_map(factor)
             scaled = resized(layer.renderer(), factor)
             after = self.legend(scaled)
             index = self.symbol_box.currentIndex()
@@ -295,10 +322,33 @@ class ResizeDialog(QDialog):
             )
             self.apply_button.setEnabled(factor != 1)
         except Exception as exc:
+            self.map_preview.restore()
             self.cards[1].setText("Preview unavailable")
             self.note.setText(str(exc))
 
+    def update_map(self, factor):
+        notice = ""
+        try:
+            if not self.live.isChecked():
+                self.map_preview.restore()
+            else:
+                notice = self.map_preview.update(factor, self.include_labels.isChecked())
+        except Exception as exc:
+            self.map_preview.restore()
+            notice = "Map preview unavailable. " + str(exc)
+        self.map_notice.setText(notice)
+        self.map_notice.setVisible(bool(notice))
+
+    def cleanup(self):
+        self.timer.stop()
+        self.map_preview.restore()
+
+    def done(self, result):
+        self.cleanup()
+        super().done(result)
+
     def commit(self):
+        self.cleanup()
         try:
             apply_scale(self.layers, self.percent.value() / 100, self.include_labels.isChecked())
         except Exception as exc:
@@ -312,17 +362,23 @@ class ResizeSymbology:
         self.iface = iface
 
     def initGui(self):
+        self.dialog = None
         self.action = QAction(QIcon(ICON), TITLE, self.iface.mainWindow())
         self.action.triggered.connect(self.run)
         self.iface.addPluginToMenu(TITLE, self.action)
         self.iface.addToolBarIcon(self.action)
 
     def unload(self):
+        if self.dialog is not None:
+            self.dialog.reject()
         self.iface.removePluginMenu(TITLE, self.action)
         self.iface.removeToolBarIcon(self.action)
         self.action.deleteLater()
 
     def run(self):
+        if self.dialog is not None:
+            self.dialog.raise_()
+            return
         parent = self.iface.mainWindow()
         project = QgsProject.instance()
         scope, layers = targets(self.iface.layerTreeView(), project)
@@ -333,13 +389,20 @@ class ResizeSymbology:
             return
         canvas = self.iface.mapCanvas()
         dialog = ResizeDialog(parent, layers, scope, canvas)
+        self.dialog = dialog
         execute = getattr(dialog, "exec", None) or dialog.exec_
-        if execute():
+        try:
+            accepted = execute()
+            percent = dialog.percent.value()
+        finally:
+            self.dialog = None
+            dialog.cleanup()
+            dialog.deleteLater()
+        if accepted:
             project.setDirty(True)
             for layer in layers:
                 self.iface.layerTreeView().refreshLayerSymbology(layer.id())
             canvas.refresh()
             self.iface.messageBar().pushSuccess(
-                TITLE, "Resized {} layer(s) to {:g}%.".format(len(layers), dialog.percent.value())
+                TITLE, "Resized {} layer(s) to {:g}%.".format(len(layers), percent)
             )
-        dialog.deleteLater()
